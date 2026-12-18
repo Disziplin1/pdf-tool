@@ -174,6 +174,9 @@ DEFAULT_RECT_LINE_COLOR  = "#FFFFFF"  # 새로 그리는 사각형은 흰 테두
 DEFAULT_SHAPE_LINE_WIDTH = 2.0     # pt
 DEFAULT_SHAPE_FILL_COLOR = "#FFFFFF"
 DEFAULT_HIGHLIGHT_COLOR  = "#FFFF00"
+DEFAULT_ARROW_HEAD_SCALE = 1.0   # 화살표 머리 크기 배율(1.0=기본, line_width 비례 공식에 곱해짐)
+ARROW_HEAD_SCALE_MIN     = 0.3
+ARROW_HEAD_SCALE_MAX     = 5.0
 
 
 # ══════════════════════════════════════════════════════════
@@ -586,16 +589,18 @@ def _move_annot_to(a, ref_x, ref_y):
         a["x1"] += dx; a["y1"] += dy
 
 
-def _draw_arrow_pdf(page, p0, p1, color, line_width):
-    """PyMuPDF 페이지에 화살표(직선 + 삼각형 화살촉)를 그린다."""
+def _draw_arrow_pdf(page, p0, p1, color, line_width, head_scale=1.0):
+    """PyMuPDF 페이지에 화살표(직선 + 삼각형 화살촉)를 그린다. head_scale
+    은 line_width 비례 공식으로 구한 화살촉 크기에 곱하는 배율로, 사용자가
+    화살촉만 따로 키우거나 줄일 수 있게 한다(기본 1.0)."""
     page.draw_line(p0, p1, color=color, width=line_width)
     dx, dy = p1.x - p0.x, p1.y - p0.y
     length = math.hypot(dx, dy)
     if length < 1e-6:
         return
     ux, uy = dx / length, dy / length
-    head_len = max(8.0, line_width * 4)
-    head_w   = max(5.0, line_width * 2.5)
+    head_len = max(8.0, line_width * 4) * head_scale
+    head_w   = max(5.0, line_width * 2.5) * head_scale
     bx, by = p1.x - ux * head_len, p1.y - uy * head_len
     px, py = -uy, ux   # 진행방향에 수직인 단위벡터
     left  = fitz.Point(bx + px * head_w, by + py * head_w)
@@ -623,7 +628,8 @@ def _bake_shape_annot(page, a, raw_w, raw_h, native_rot):
         elif t == "arrow":
             _draw_arrow_pdf(page, fitz.Point(x0, y0), fitz.Point(x1, y1),
                 _color_hex_to_rgb01(a.get("line_color", DEFAULT_SHAPE_LINE_COLOR)),
-                a.get("line_width", DEFAULT_SHAPE_LINE_WIDTH))
+                a.get("line_width", DEFAULT_SHAPE_LINE_WIDTH),
+                a.get("head_scale", DEFAULT_ARROW_HEAD_SCALE))
         elif t == "highlight":
             rect = fitz.Rect(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
             hl = page.add_highlight_annot(rect)
@@ -1347,6 +1353,29 @@ class ShapePropPanel(tk.Frame):
         e_lw.bind("<Return>",   lambda e: self._apply_line_width())
         e_lw.bind("<FocusOut>", lambda e: self._apply_line_width())
 
+        # ── 화살표 머리 크기 (화살표 전용) ───────────────────
+        self.arrow_frame = tk.Frame(self, bg=PANEL)
+        tk.Label(self.arrow_frame, text="화살표 머리 크기", font=FONT_S,
+                 bg=PANEL, fg=TEXT_DIM).pack(anchor="w", padx=14)
+        hs_row = tk.Frame(self.arrow_frame, bg=PANEL); hs_row.pack(fill="x", padx=14, pady=(2,8))
+        self.HEAD_SCALE_STEP = 0.2
+        self.head_scale_minus_btn = tk.Button(hs_row, text="−",
+                  command=lambda: self._step_head_scale(-self.HEAD_SCALE_STEP),
+                  bg=TOOLBAR, fg=TEXT, font=FONT_B, relief="flat", bd=0, width=2,
+                  cursor="hand2", activebackground=_shade(TOOLBAR, 0.9))
+        self.head_scale_minus_btn.pack(side="left")
+        self.head_scale_var = tk.StringVar()
+        e_hs = tk.Entry(hs_row, textvariable=self.head_scale_var, font=FONT, width=5,
+                         bg="white", fg=TEXT, justify="center")
+        e_hs.pack(side="left", padx=4)
+        self.head_scale_plus_btn = tk.Button(hs_row, text="+",
+                  command=lambda: self._step_head_scale(self.HEAD_SCALE_STEP),
+                  bg=TOOLBAR, fg=TEXT, font=FONT_B, relief="flat", bd=0, width=2,
+                  cursor="hand2", activebackground=_shade(TOOLBAR, 0.9))
+        self.head_scale_plus_btn.pack(side="left")
+        e_hs.bind("<Return>",   lambda e: self._apply_head_scale())
+        e_hs.bind("<FocusOut>", lambda e: self._apply_head_scale())
+
         # ── 채움 (사각형 전용) ──────────────────────────────
         self.fill_frame = tk.Frame(self, bg=PANEL)
         frow = tk.Frame(self.fill_frame, bg=PANEL); frow.pack(fill="x", padx=10, pady=(0,8))
@@ -1399,12 +1428,16 @@ class ShapePropPanel(tk.Frame):
         self.refresh_xy_only()
 
         self.line_frame.pack_forget()
+        self.arrow_frame.pack_forget()
         self.fill_frame.pack_forget()
         self.highlight_frame.pack_forget()
         if t in ("rect", "arrow"):
             self.line_color_btn.config(bg=annot.get("line_color", DEFAULT_SHAPE_LINE_COLOR))
             self.line_width_var.set(f"{annot.get('line_width', DEFAULT_SHAPE_LINE_WIDTH):.1f}")
             self.line_frame.pack(fill="x", before=self._delete_sep)
+        if t == "arrow":
+            self.head_scale_var.set(f"{annot.get('head_scale', DEFAULT_ARROW_HEAD_SCALE):.1f}")
+            self.arrow_frame.pack(fill="x", before=self._delete_sep)
         if t == "rect":
             self.fill_enabled_var.set(bool(annot.get("fill_enabled", False)))
             self.fill_color_btn.config(bg=annot.get("fill_color", DEFAULT_SHAPE_FILL_COLOR))
@@ -1497,6 +1530,32 @@ class ShapePropPanel(tk.Frame):
         if w == self.annot.get("line_width", DEFAULT_SHAPE_LINE_WIDTH): return
         self.owner._push_undo()
         self.annot["line_width"] = w
+        self.owner._on_annot_prop_changed()
+
+    def _step_head_scale(self, delta):
+        if self.annot is None: return
+        try:
+            v = float(self.head_scale_var.get())
+        except ValueError:
+            v = self.annot.get("head_scale", DEFAULT_ARROW_HEAD_SCALE)
+        v = max(ARROW_HEAD_SCALE_MIN, min(ARROW_HEAD_SCALE_MAX, v + delta))
+        self.head_scale_var.set(f"{v:.1f}")
+        self._apply_head_scale()
+
+    def _apply_head_scale(self):
+        if self.annot is None: return
+        try:
+            v = float(self.head_scale_var.get())
+            if v <= 0: raise ValueError
+        except ValueError:
+            messagebox.showwarning("잘못된 값", "화살표 머리 크기는 0보다 큰 숫자로 입력해주세요.", parent=self)
+            self.head_scale_var.set(f"{self.annot.get('head_scale', DEFAULT_ARROW_HEAD_SCALE):.1f}")
+            return
+        v = max(ARROW_HEAD_SCALE_MIN, min(ARROW_HEAD_SCALE_MAX, v))
+        self.head_scale_var.set(f"{v:.1f}")
+        if v == self.annot.get("head_scale", DEFAULT_ARROW_HEAD_SCALE): return
+        self.owner._push_undo()
+        self.annot["head_scale"] = v
         self.owner._on_annot_prop_changed()
 
     def _apply_fill_enabled(self):
@@ -2325,7 +2384,8 @@ class PreviewWin(tk.Toplevel):
         else:   # arrow: 시작->끝 방향이 의미가 있으므로 정규화하지 않음
             annot = {"id": next(_id_gen), "type": "arrow",
                      "x0": x0_pt, "y0": y0_pt, "x1": x1_pt, "y1": y1_pt,
-                     "line_color": DEFAULT_SHAPE_LINE_COLOR, "line_width": DEFAULT_SHAPE_LINE_WIDTH}
+                     "line_color": DEFAULT_SHAPE_LINE_COLOR, "line_width": DEFAULT_SHAPE_LINE_WIDTH,
+                     "head_scale": DEFAULT_ARROW_HEAD_SCALE}
         self._push_undo()
         pg.setdefault("annots", []).append(annot)
         self._select_annot(annot["id"])
@@ -3132,8 +3192,8 @@ class PreviewWin(tk.Toplevel):
         # 예전에는 화살촉이 (10,12,4) 고정 픽셀이라, 선을 굵게 하거나
         # 확대해도 편집 화면에서는 화살촉 크기가 그대로라 실제로 내보낸
         # PDF와 비율이 달라 보였다.
-        head_len_px = max(8.0, line_width * 4) * self._sc
-        head_w_px = max(5.0, line_width * 2.5) * self._sc
+        head_len_px = max(8.0, line_width * 4) * a.get("head_scale", DEFAULT_ARROW_HEAD_SCALE) * self._sc
+        head_w_px = max(5.0, line_width * 2.5) * a.get("head_scale", DEFAULT_ARROW_HEAD_SCALE) * self._sc
         item = self.canvas.create_line(
             sx0, sy0, sx1, sy1, fill=a.get("line_color", DEFAULT_SHAPE_LINE_COLOR),
             width=lw, arrow="last", arrowshape=(head_len_px, head_len_px, head_w_px * 2),

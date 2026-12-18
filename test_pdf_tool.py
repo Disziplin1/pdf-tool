@@ -2077,6 +2077,99 @@ class TestShapeAnnots(unittest.TestCase):
         self.assertAlmostEqual(thick_vals[0], expected_len, delta=0.5)
         self.assertAlmostEqual(thick_vals[2], expected_w, delta=0.5)
 
+    # ── 화살표 머리 크기 직접 조절 (실사용 요청) ───────────────
+    def test_new_arrow_has_default_head_scale(self):
+        pages = self._make_pages()
+        pw = self._open_preview(pages)
+        self._drag_create(pw, "arrow", (300, 300), (450, 300))
+        annot = pages[0]["annots"][0]
+        self.assertEqual(annot.get("head_scale"), pt.DEFAULT_ARROW_HEAD_SCALE)
+
+    def test_increasing_head_scale_enlarges_arrowhead_without_changing_line_width(self):
+        pages = self._make_pages()
+        pw = self._open_preview(pages)
+        self._drag_create(pw, "arrow", (300, 300), (450, 300))
+        annot = pages[0]["annots"][0]
+        panel = pw.shape_panel
+
+        item = pw.canvas.find_withtag(f"annot_{annot['id']}")[0]
+        base_shape = [float(v) for v in pw.canvas.itemcget(item, "arrowshape").split()]
+
+        panel.head_scale_var.set("2.0")
+        panel._apply_head_scale()
+        self.assertEqual(annot["head_scale"], 2.0)
+        self.assertEqual(annot.get("line_width", pt.DEFAULT_SHAPE_LINE_WIDTH),
+                          pt.DEFAULT_SHAPE_LINE_WIDTH, "선 굵기는 그대로 유지돼야 함")
+
+        item = pw.canvas.find_withtag(f"annot_{annot['id']}")[0]
+        bigger_shape = [float(v) for v in pw.canvas.itemcget(item, "arrowshape").split()]
+        self.assertGreater(bigger_shape[0], base_shape[0],
+            "머리 크기를 키우면 미리보기 화살촉도 커져야 함")
+        self.assertAlmostEqual(bigger_shape[0], base_shape[0] * 2.0, delta=0.5)
+
+    def test_head_scale_stepper_buttons_adjust_and_clamp(self):
+        pages = self._make_pages()
+        pw = self._open_preview(pages)
+        self._drag_create(pw, "arrow", (300, 300), (450, 300))
+        annot = pages[0]["annots"][0]
+        panel = pw.shape_panel
+
+        panel._step_head_scale(panel.HEAD_SCALE_STEP)
+        self.assertAlmostEqual(annot["head_scale"], pt.DEFAULT_ARROW_HEAD_SCALE + panel.HEAD_SCALE_STEP, places=4)
+
+        for _ in range(50):
+            panel._step_head_scale(-panel.HEAD_SCALE_STEP)
+        self.assertEqual(annot["head_scale"], pt.ARROW_HEAD_SCALE_MIN,
+            "최솟값 밑으로는 내려가면 안 됨")
+
+        for _ in range(50):
+            panel._step_head_scale(panel.HEAD_SCALE_STEP)
+        self.assertEqual(annot["head_scale"], pt.ARROW_HEAD_SCALE_MAX,
+            "최댓값 위로는 올라가면 안 됨")
+
+    def test_head_scale_panel_shown_only_for_arrow(self):
+        pages = self._make_pages()
+        pw = self._open_preview(pages)
+        self._drag_create(pw, "rect", (300, 300), (450, 400))
+        rect = pages[0]["annots"][0]
+        pw._select_annot(rect["id"])
+        with self.assertRaises(pt.tk.TclError):
+            pw.shape_panel.arrow_frame.pack_info()
+
+        self._drag_create(pw, "arrow", (300, 450), (450, 450))
+        arrow = pages[0]["annots"][-1]
+        pw._select_annot(arrow["id"])
+        self.assertEqual(pw.shape_panel.arrow_frame.pack_info().get("fill"), "x")
+
+    def test_exported_arrow_head_scale_changes_polyline_size(self):
+        """내보내기(_bake_shape_annot → _draw_arrow_pdf)도 head_scale 을
+        반영해 화살촉 폴리곤이 커져야 한다 — 미리보기에서만 커 보이고
+        실제 PDF는 그대로면 또 "미리보기=내보내기 불일치" 문제가 된다."""
+        doc2 = fitz.open()
+        page = doc2.new_page(width=200, height=200)
+        pt._draw_arrow_pdf(page, fitz.Point(20, 100), fitz.Point(180, 100),
+                            (0, 0, 0), 2.0, head_scale=1.0)
+        small_drawings = page.get_drawings()
+        doc2.close()
+
+        doc3 = fitz.open()
+        page3 = doc3.new_page(width=200, height=200)
+        pt._draw_arrow_pdf(page3, fitz.Point(20, 100), fitz.Point(180, 100),
+                            (0, 0, 0), 2.0, head_scale=3.0)
+        big_drawings = page3.get_drawings()
+        doc3.close()
+
+        def head_width(drawings):
+            # 화살촉은 fill 이 있는 닫힌 폴리라인(삼각형)으로 그려진다 —
+            # 그 bbox 의 세로 길이를 "머리 폭"으로 삼아 비교한다.
+            polys = [d for d in drawings if d.get("fill") is not None]
+            self.assertTrue(polys)
+            rect = polys[0]["rect"]
+            return rect.height
+
+        self.assertGreater(head_width(big_drawings), head_width(small_drawings) * 2,
+            "head_scale 이 커지면 실제 내보내는 화살촉 폴리곤도 커져야 함")
+
     def test_tiny_drag_does_not_create_shape(self):
         pages = self._make_pages()
         pw = self._open_preview(pages)
