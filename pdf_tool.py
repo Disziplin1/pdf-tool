@@ -3187,18 +3187,40 @@ class PreviewWin(tk.Toplevel):
         sx0, sy0, sx1, sy1 = self._shape_screen_corners(a)
         line_width = a.get("line_width", DEFAULT_SHAPE_LINE_WIDTH)
         lw = max(1, int(round(line_width * self._sc)))
-        # 화살촉 크기는 내보내기(_draw_arrow_pdf)와 같은 공식(선 굵기에
-        # 비례)으로 계산해 화면 배율(self._sc)만큼 픽셀로 환산한다.
-        # 예전에는 화살촉이 (10,12,4) 고정 픽셀이라, 선을 굵게 하거나
-        # 확대해도 편집 화면에서는 화살촉 크기가 그대로라 실제로 내보낸
-        # PDF와 비율이 달라 보였다.
-        head_len_px = max(8.0, line_width * 4) * a.get("head_scale", DEFAULT_ARROW_HEAD_SCALE) * self._sc
-        head_w_px = max(5.0, line_width * 2.5) * a.get("head_scale", DEFAULT_ARROW_HEAD_SCALE) * self._sc
-        item = self.canvas.create_line(
-            sx0, sy0, sx1, sy1, fill=a.get("line_color", DEFAULT_SHAPE_LINE_COLOR),
-            width=lw, arrow="last", arrowshape=(head_len_px, head_len_px, head_w_px * 2),
-            tags=(f"annot_{a['id']}", "annot"))
-        self._draw_sel_outline_if_needed(a, item)
+        color = a.get("line_color", DEFAULT_SHAPE_LINE_COLOR)
+        tag = f"annot_{a['id']}"
+        head_scale = a.get("head_scale", DEFAULT_ARROW_HEAD_SCALE)
+        # 화살촉은 Tk 캔버스 자체 화살표 기능(arrow=/arrowshape=) 대신,
+        # 내보내기(_draw_arrow_pdf)와 똑같은 공식으로 화면 좌표에서 직접
+        # 삼각형을 계산해 그린다. Tk 의 arrowshape 세 번째 값은 "선의
+        # 바깥쪽 가장자리로부터" 잰 거리라 우리 쪽 "중심선으로부터" 잰
+        # head_w 공식과 의미가 달라서, 화살표 머리를 크게 키우면(특히
+        # head_scale 을 올렸을 때) 삼각형이 아니라 한쪽으로 뒤틀린 이상한
+        # 모양이 나왔다(실사용 신고: "화살표 머리 각도가 너무 이상해").
+        # 좌표를 직접 계산해 폴리곤으로 그리면 Tk 의 해석과 무관하게
+        # 미리보기와 실제 PDF가 항상 같은 모양이 된다.
+        dx, dy = sx1 - sx0, sy1 - sy0
+        length = math.hypot(dx, dy)
+        if length < 1e-6:
+            item = self.canvas.create_line(sx0, sy0, sx1, sy1, fill=color, width=lw,
+                                            tags=(tag, "annot"))
+            self._draw_sel_outline_if_needed(a, tag)
+            return
+        ux, uy = dx / length, dy / length
+        head_len_px = max(8.0, line_width * 4) * head_scale * self._sc
+        head_w_px   = max(5.0, line_width * 2.5) * head_scale * self._sc
+        bx, by = sx1 - ux * head_len_px, sy1 - uy * head_len_px
+        px, py = -uy, ux
+        left_x,  left_y  = bx + px * head_w_px, by + py * head_w_px
+        right_x, right_y = bx - px * head_w_px, by - py * head_w_px
+        # 선은 내보내기와 동일하게 끝점(p1)까지 그린 뒤, 그 위에 화살촉
+        # 폴리곤을 겹쳐 그린다(둘 다 같은 색이라 겹치는 부분은 보이지
+        # 않음 — _draw_arrow_pdf 와 같은 순서).
+        self.canvas.create_line(sx0, sy0, sx1, sy1, fill=color, width=lw,
+                                 tags=(tag, "annot"))
+        self.canvas.create_polygon(sx1, sy1, left_x, left_y, right_x, right_y,
+                                    fill=color, outline=color, tags=(tag, "annot"))
+        self._draw_sel_outline_if_needed(a, tag)
 
     def _draw_sel_outline_if_needed(self, a, item):
         if self.edit_mode and a["id"] == self.selected_id:

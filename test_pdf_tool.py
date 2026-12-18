@@ -2055,27 +2055,31 @@ class TestShapeAnnots(unittest.TestCase):
         pw = self._open_preview(pages)
         self._drag_create(pw, "arrow", (300, 300), (450, 300))
         annot = pages[0]["annots"][0]
-
         panel = pw.shape_panel
+
+        def head_len_and_width():
+            # 가로로 그은 화살표이므로, 화살촉 폴리곤(끝점+좌우 꼭짓점)의
+            # x 차이가 머리 길이, y 차이가 머리 폭이 된다.
+            items = pw.canvas.find_withtag(f"annot_{annot['id']}")
+            poly = next(it for it in items if pw.canvas.type(it) == "polygon")
+            tipx, tipy, lx, ly, rx, ry = pw.canvas.coords(poly)
+            return abs(tipx - lx), abs(ly - ry)
+
         panel.line_width_var.set("2.0")
         panel._apply_line_width()
-        item = pw.canvas.find_withtag(f"annot_{annot['id']}")[0]
-        thin_shape = pw.canvas.itemcget(item, "arrowshape")
+        thin_len, thin_w = head_len_and_width()
 
         panel.line_width_var.set("10.0")
         panel._apply_line_width()
-        item = pw.canvas.find_withtag(f"annot_{annot['id']}")[0]
-        thick_shape = pw.canvas.itemcget(item, "arrowshape")
+        thick_len, thick_w = head_len_and_width()
 
-        thin_vals = [float(v) for v in thin_shape.split()]
-        thick_vals = [float(v) for v in thick_shape.split()]
-        self.assertGreater(thick_vals[0], thin_vals[0],
+        self.assertGreater(thick_len, thin_len,
             "선이 굵어지면 화살촉도(내보내기처럼) 커져야 함")
 
         expected_len = max(8.0, 10.0 * 4) * pw._sc
         expected_w = max(5.0, 10.0 * 2.5) * pw._sc * 2
-        self.assertAlmostEqual(thick_vals[0], expected_len, delta=0.5)
-        self.assertAlmostEqual(thick_vals[2], expected_w, delta=0.5)
+        self.assertAlmostEqual(thick_len, expected_len, delta=0.5)
+        self.assertAlmostEqual(thick_w, expected_w, delta=0.5)
 
     # ── 화살표 머리 크기 직접 조절 (실사용 요청) ───────────────
     def test_new_arrow_has_default_head_scale(self):
@@ -2092,8 +2096,13 @@ class TestShapeAnnots(unittest.TestCase):
         annot = pages[0]["annots"][0]
         panel = pw.shape_panel
 
-        item = pw.canvas.find_withtag(f"annot_{annot['id']}")[0]
-        base_shape = [float(v) for v in pw.canvas.itemcget(item, "arrowshape").split()]
+        def head_len():
+            items = pw.canvas.find_withtag(f"annot_{annot['id']}")
+            poly = next(it for it in items if pw.canvas.type(it) == "polygon")
+            tipx, tipy, lx, ly, rx, ry = pw.canvas.coords(poly)
+            return abs(tipx - lx)
+
+        base_len = head_len()
 
         panel.head_scale_var.set("2.0")
         panel._apply_head_scale()
@@ -2101,11 +2110,37 @@ class TestShapeAnnots(unittest.TestCase):
         self.assertEqual(annot.get("line_width", pt.DEFAULT_SHAPE_LINE_WIDTH),
                           pt.DEFAULT_SHAPE_LINE_WIDTH, "선 굵기는 그대로 유지돼야 함")
 
-        item = pw.canvas.find_withtag(f"annot_{annot['id']}")[0]
-        bigger_shape = [float(v) for v in pw.canvas.itemcget(item, "arrowshape").split()]
-        self.assertGreater(bigger_shape[0], base_shape[0],
+        bigger_len = head_len()
+        self.assertGreater(bigger_len, base_len,
             "머리 크기를 키우면 미리보기 화살촉도 커져야 함")
-        self.assertAlmostEqual(bigger_shape[0], base_shape[0] * 2.0, delta=0.5)
+        self.assertAlmostEqual(bigger_len, base_len * 2.0, delta=0.5)
+
+    def test_large_head_scale_still_produces_symmetric_triangle(self):
+        """실사용 신고: 화살표 머리 크기를 크게 올렸더니 삼각형이 아니라
+        한쪽으로 뒤틀린 이상한 모양이 나왔다 — Tk 캔버스 자체 화살표
+        기능(arrow=/arrowshape=)을 쓰면, 머리 폭이 길이보다 커질 때
+        Tk 의 세 번째 값 해석(선 바깥쪽 가장자리 기준)이 우리 공식(중심선
+        기준)과 어긋나서 생긴 문제였다. 좌표를 직접 계산한 폴리곤으로
+        바꾼 뒤에는(_draw_arrow_annot) 머리 크기를 아무리 올려도 항상
+        끝점 기준 좌우 대칭인 이등변삼각형이어야 한다."""
+        pages = self._make_pages()
+        pw = self._open_preview(pages)
+        self._drag_create(pw, "arrow", (300, 300), (450, 300))
+        annot = pages[0]["annots"][0]
+        panel = pw.shape_panel
+        panel.head_scale_var.set("5.0")   # 실제 신고를 재현한 값(폭 > 길이가 되는 지점)
+        panel._apply_head_scale()
+
+        items = pw.canvas.find_withtag(f"annot_{annot['id']}")
+        poly = next(it for it in items if pw.canvas.type(it) == "polygon")
+        tipx, tipy, lx, ly, rx, ry = pw.canvas.coords(poly)
+        dist_left = math.hypot(lx - tipx, ly - tipy)
+        dist_right = math.hypot(rx - tipx, ry - tipy)
+        self.assertAlmostEqual(dist_left, dist_right, delta=0.5,
+            msg="화살촉은 끝점 기준 좌우 대칭이어야 함(비뚤어진 모양이면 안 됨)")
+        midy = (ly + ry) / 2
+        self.assertAlmostEqual(midy, tipy, delta=0.5,
+            msg="가로로 그은 화살표라면 밑변 중점의 y 좌표가 끝점과 같아야(똑바로 뻗은 모양) 함")
 
     def test_head_scale_stepper_buttons_adjust_and_clamp(self):
         pages = self._make_pages()
